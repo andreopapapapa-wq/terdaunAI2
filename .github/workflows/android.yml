@@ -10,32 +10,6 @@ jobs:
   build:
     runs-on: ubuntu-latest
 
-    container:
-      image: barichello/godot-ci:4.4
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Prepare Godot templates
-        run: |
-          mkdir -p ~/.local/share/godot/export_templates
-          cp -r /root/.local/share/godot/export_templates/. \
-            ~/.local/share/godot/export_templates/ || true
-
-      - name: Import project
-        run: |
-          godot --headless --editor --import
-
-      - name: Build APK
-        run: |
-          mkdir -p build
-          godot --headless \
-            --export-debug "Android" \
-            build/Breakpoint.apk
-
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: Breakpoint-Android
-          path: build/Breakpoint.apk
+    env:
+      GODOT_VERSION: "4.4"
+      GODOT_RELEASE: "4.4-stable"
