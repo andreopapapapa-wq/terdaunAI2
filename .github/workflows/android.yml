@@ -13,3 +13,137 @@ jobs:
     env:
       GODOT_VERSION: "4.4"
       GODOT_RELEASE: "4.4-stable"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Check game files
+        run: |
+          ls -la
+          test -f project.godot
+          test -f main.gd
+          test -f main.tscn
+          test -f material.gdshader
+          test -f water.gdshader
+          test -f export_presets.cfg
+
+      - name: Install Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android Build Tools
+        run: |
+          sdkmanager \
+            "platform-tools" \
+            "platforms;android-34" \
+            "platforms;android-35" \
+            "build-tools;34.0.0" \
+            "build-tools;35.0.0"
+
+      - name: Download Godot 4.4
+        run: |
+          wget -q \
+            "https://github.com/godotengine/godot/releases/download/4.4-stable/Godot_v4.4-stable_linux.x86_64.zip" \
+            -O /tmp/godot.zip
+
+          unzip -q /tmp/godot.zip -d /tmp/godot
+
+          sudo install -m 755 \
+            /tmp/godot/Godot_v4.4-stable_linux.x86_64 \
+            /usr/local/bin/godot
+
+          godot --version
+
+      - name: Download Export Templates
+        run: |
+          wget -q \
+            "https://github.com/godotengine/godot/releases/download/4.4-stable/Godot_v4.4-stable_export_templates.tpz" \
+            -O /tmp/templates.tpz
+
+          TEMPLATE_DIR="$HOME/.local/share/godot/export_templates/4.4.stable"
+
+          mkdir -p "$TEMPLATE_DIR"
+
+          unzip -q -j /tmp/templates.tpz \
+            "templates/android_debug.apk" \
+            "templates/android_release.apk" \
+            -d "$TEMPLATE_DIR"
+
+          ls -lh "$TEMPLATE_DIR"
+
+      - name: Create Debug Keystore
+        run: |
+          mkdir -p "$HOME/.android"
+
+          if [ ! -f "$HOME/.android/debug.keystore" ]; then
+            keytool -genkeypair \
+              -keystore "$HOME/.android/debug.keystore" \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+          test -f "$HOME/.android/debug.keystore"
+
+      - name: Configure Godot
+        run: |
+          mkdir -p "$HOME/.config/godot"
+
+          cat > "$HOME/.config/godot/editor_settings-4.4.tres" <<EOF
+          [gd_resource type="EditorSettings" format=3]
+
+          [resource]
+          export/android/java_sdk_path = "$JAVA_HOME"
+          export/android/android_sdk_path = "$ANDROID_HOME"
+          export/android/debug_keystore = "$HOME/.android/debug.keystore"
+          export/android/debug_keystore_user = "androiddebugkey"
+          export/android/debug_keystore_pass = "android"
+          EOF
+
+          echo "Java SDK: $JAVA_HOME"
+          echo "Android SDK: $ANDROID_HOME"
+
+          java -version
+
+          test -x "$JAVA_HOME/bin/java"
+          test -x "$ANDROID_HOME/platform-tools/adb"
+
+      - name: Import Game
+        shell: bash
+        run: |
+          godot --headless --editor --import 2>&1 | tee /tmp/import.log
+
+          if grep -E "SCRIPT ERROR:|SHADER ERROR:|Failed to load script" /tmp/import.log; then
+            echo "::error::Game code errors detected"
+            exit 1
+          fi
+
+      - name: Build Android APK
+        run: |
+          mkdir -p build
+
+          godot --headless \
+            --export-debug "Android" \
+            "$GITHUB_WORKSPACE/build/Breakpoint.apk"
+
+          test -s build/Breakpoint.apk
+
+          ls -lh build/
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Breakpoint-Android
+          path: build/Breakpoint.apk
+          if-no-files-found: error
+          retention-days: 14
