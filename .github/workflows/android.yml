@@ -6,51 +6,132 @@ on:
     branches:
       - main
 
+permissions:
+  contents: read
+
 jobs:
   build:
-    runs-on: ubuntu-latest
+    name: Build APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
 
     env:
       GODOT_VERSION: "4.4"
       GODOT_RELEASE: "4.4-stable"
+      APK_NAME: "Breakpoint.apk"
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
       - name: Check game files
+        shell: bash
         run: |
-          ls -la
-          test -f project.godot
-          test -f main.gd
-          test -f main.tscn
-          test -f material.gdshader
-          test -f water.gdshader
-          test -f export_presets.cfg
+          echo "Checking game files..."
 
-      - name: Install Java
-        uses: actions/setup-java@v4
+          ls -la
+
+          for file in \
+            project.godot \
+            main.gd \
+            main.tscn \
+            material.gdshader \
+            water.gdshader \
+            export_presets.cfg
+          do
+            if [ ! -f "$file" ]; then
+              echo "::error::Missing file: $file"
+              exit 1
+            fi
+
+            echo "OK: $file"
+          done
+
+          echo "All game files found"
+
+      - name: Setup Android SDK
+        shell: bash
+        run: |
+          echo "Using preinstalled Android SDK"
+
+          SDK_PATH="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+
+          echo "ANDROID_HOME=$SDK_PATH" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_PATH" >> "$GITHUB_ENV"
+
+          echo "$SDK_PATH/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          echo "$SDK_PATH/platform-tools" >> "$GITHUB_PATH"
+
+          echo "Android SDK: $SDK_PATH"
+
+          test -d "$SDK_PATH"
+          test -x "$SDK_PATH/cmdline-tools/latest/bin/sdkmanager"
+
+          ls -la "$SDK_PATH/build-tools"
+
+      - name: Install Android Build Tools
+        shell: bash
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+
+          if [ -n "${JAVA_HOME_21_X64:-}" ]; then
+            export JAVA_HOME="$JAVA_HOME_21_X64"
+            export PATH="$JAVA_HOME/bin:$PATH"
+          fi
+
+          "$SDKMANAGER" --version
+
+          if [ ! -d "$ANDROID_HOME/build-tools/35.0.0" ]; then
+            "$SDKMANAGER" "build-tools;35.0.0"
+          fi
+
+          if [ ! -d "$ANDROID_HOME/platforms/android-35" ]; then
+            "$SDKMANAGER" "platforms;android-35"
+          fi
+
+          if [ ! -d "$ANDROID_HOME/build-tools/34.0.0" ]; then
+            "$SDKMANAGER" "build-tools;34.0.0"
+          fi
+
+          if [ ! -d "$ANDROID_HOME/platforms/android-34" ]; then
+            "$SDKMANAGER" "platforms;android-34"
+          fi
+
+          if [ ! -x "$ANDROID_HOME/platform-tools/adb" ]; then
+            "$SDKMANAGER" "platform-tools"
+          fi
+
+          echo "Android Build Tools ready"
+
+      - name: Install Java 17
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "17"
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install Android Build Tools
+      - name: Check Java
+        shell: bash
         run: |
-          sdkmanager \
-            "platform-tools" \
-            "platforms;android-34" \
-            "platforms;android-35" \
-            "build-tools;34.0.0" \
-            "build-tools;35.0.0"
+          echo "JAVA_HOME=$JAVA_HOME"
+
+          java -version
+          javac -version
+
+          test -x "$JAVA_HOME/bin/java"
+          test -x "$JAVA_HOME/bin/keytool"
 
       - name: Download Godot 4.4
+        shell: bash
         run: |
-          wget -q \
+          echo "Downloading Godot Engine..."
+
+          curl -fL \
+            --retry 3 \
+            --retry-delay 5 \
             "https://github.com/godotengine/godot/releases/download/4.4-stable/Godot_v4.4-stable_linux.x86_64.zip" \
-            -O /tmp/godot.zip
+            -o /tmp/godot.zip
+
+          mkdir -p /tmp/godot
 
           unzip -q /tmp/godot.zip -d /tmp/godot
 
@@ -60,11 +141,18 @@ jobs:
 
           godot --version
 
+          rm -f /tmp/godot.zip
+
       - name: Download Export Templates
+        shell: bash
         run: |
-          wget -q \
+          echo "Downloading Android export templates..."
+
+          curl -fL \
+            --retry 3 \
+            --retry-delay 5 \
             "https://github.com/godotengine/godot/releases/download/4.4-stable/Godot_v4.4-stable_export_templates.tpz" \
-            -O /tmp/templates.tpz
+            -o /tmp/templates.tpz
 
           TEMPLATE_DIR="$HOME/.local/share/godot/export_templates/4.4.stable"
 
@@ -75,31 +163,48 @@ jobs:
             "templates/android_release.apk" \
             -d "$TEMPLATE_DIR"
 
+          test -s "$TEMPLATE_DIR/android_debug.apk"
+          test -s "$TEMPLATE_DIR/android_release.apk"
+
           ls -lh "$TEMPLATE_DIR"
 
+          rm -f /tmp/templates.tpz
+
+          echo "Export templates installed"
+
       - name: Create Debug Keystore
+        shell: bash
         run: |
           mkdir -p "$HOME/.android"
 
-          if [ ! -f "$HOME/.android/debug.keystore" ]; then
+          KEYSTORE="$HOME/.android/debug.keystore"
+
+          if [ ! -f "$KEYSTORE" ]; then
             keytool -genkeypair \
-              -keystore "$HOME/.android/debug.keystore" \
+              -keystore "$KEYSTORE" \
+              -storetype JKS \
               -storepass android \
               -alias androiddebugkey \
               -keypass android \
               -keyalg RSA \
               -keysize 2048 \
               -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
+              -dname "CN=Android Debug,O=Android,C=US" \
+              -noprompt
           fi
 
-          test -f "$HOME/.android/debug.keystore"
+          test -s "$KEYSTORE"
 
-      - name: Configure Godot
+          echo "Debug keystore ready"
+
+      - name: Configure Godot Android
+        shell: bash
         run: |
           mkdir -p "$HOME/.config/godot"
 
-          cat > "$HOME/.config/godot/editor_settings-4.4.tres" <<EOF
+          SETTINGS="$HOME/.config/godot/editor_settings-4.4.tres"
+
+          cat > "$SETTINGS" <<EOF
           [gd_resource type="EditorSettings" format=3]
 
           [resource]
@@ -110,35 +215,71 @@ jobs:
           export/android/debug_keystore_pass = "android"
           EOF
 
+          echo "Godot configured"
+
           echo "Java SDK: $JAVA_HOME"
           echo "Android SDK: $ANDROID_HOME"
 
-          java -version
-
+          test -s "$SETTINGS"
           test -x "$JAVA_HOME/bin/java"
           test -x "$ANDROID_HOME/platform-tools/adb"
+          test -s "$HOME/.android/debug.keystore"
+
+      - name: Start Android ADB
+        shell: bash
+        run: |
+          "$ANDROID_HOME/platform-tools/adb" start-server
 
       - name: Import Game
         shell: bash
         run: |
-          godot --headless --editor --import 2>&1 | tee /tmp/import.log
+          echo "Importing game resources..."
 
-          if grep -E "SCRIPT ERROR:|SHADER ERROR:|Failed to load script" /tmp/import.log; then
-            echo "::error::Game code errors detected"
+          godot \
+            --headless \
+            --editor \
+            --import \
+            2>&1 | tee /tmp/godot-import.log
+
+          if grep -E "SCRIPT ERROR:|SHADER ERROR:|Failed to load script" /tmp/godot-import.log; then
+            echo "::error::Game script or shader errors detected"
             exit 1
           fi
 
+          echo "Game imported"
+
       - name: Build Android APK
+        shell: bash
         run: |
+          echo "Building Android APK..."
+
           mkdir -p build
 
-          godot --headless \
+          godot \
+            --headless \
             --export-debug "Android" \
-            "$GITHUB_WORKSPACE/build/Breakpoint.apk"
+            "$GITHUB_WORKSPACE/build/Breakpoint.apk" \
+            2>&1 | tee /tmp/godot-export.log
 
           test -s build/Breakpoint.apk
 
+          echo "APK created"
+
           ls -lh build/
+
+      - name: Verify APK
+        shell: bash
+        run: |
+          echo "Checking APK signature..."
+
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" \
+            verify \
+            --verbose \
+            build/Breakpoint.apk
+
+          echo "APK verification successful"
+
+          du -h build/Breakpoint.apk
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
@@ -147,3 +288,15 @@ jobs:
           path: build/Breakpoint.apk
           if-no-files-found: error
           retention-days: 14
+          compression-level: 0
+
+      - name: Upload Error Logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Godot-Error-Logs
+          path: |
+            /tmp/godot-import.log
+            /tmp/godot-export.log
+          if-no-files-found: ignore
+          retention-days: 3
